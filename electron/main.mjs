@@ -84,6 +84,9 @@ app.whenReady().then(() => {
   globalShortcut.register("CommandOrControl+Shift+R", () => {
     broadcast("device:record-command", { command: "toggle", at: Date.now() });
   });
+  globalShortcut.register("CommandOrControl+Super+F12", () => {
+    broadcast("device:record-command", { command: "toggle", at: Date.now() });
+  });
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

@@ -5,3 +5,7 @@ squashfs-root/
 .env
 .DS_Store
 bun.lock
+*.log
+*_output.txt
+claude-*-cwd
+package-lock.json

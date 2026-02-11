@@ -125,9 +125,6 @@ button.recording { background: #3a1515; border-color: #c44; color: #f88; }
   <div class="panel-content" id="corrected"></div>
 </div>
 
-<div style="text-align: center; margin-top: 8px;">
-  <a href="#" onclick="loadTestData(); return false" style="color: #444; font-size: 0.75rem; text-decoration: none;">load test data</a>
-</div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -190,7 +187,7 @@ async function start() {
   const params = new URLSearchParams({
     model_id: 'scribe_v2_realtime',
     commit_strategy: 'vad',
-    vad_silence_threshold_secs: '1.5',
+    vad_silence_threshold_secs: '2.0',
     audio_format: 'pcm_16000',
     language_code: 'hu',
     token: token,
@@ -237,7 +234,7 @@ function stop() {
 }
 
 async function startAudio() {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { sampleRate: 16000, channelCount: 1, echoCancellation: false, noiseSuppression: false } });
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   audioCtx = new AudioContext({ sampleRate: 16000 });
   sourceNode = audioCtx.createMediaStreamSource(stream);
 
@@ -487,8 +484,7 @@ function reportPressed(data) {
 
 function onHidInput(event) {
   const pressedNow = reportPressed(event.data);
-  if (!hidPressed && pressedNow && !running) start();
-  if (hidPressed && !pressedNow && running) stop();
+  if (!hidPressed && pressedNow) toggle();
   hidPressed = pressedNow;
 }
 
@@ -563,30 +559,6 @@ $('instructions')?.addEventListener('input', () => {
 // Restore instructions from cache
 $('instructions').value = localStorage.getItem('stt-instructions') || '';
 if (localStorage.getItem('instrCollapsed') === 'true') $('instructions').closest('.panel').classList.add('collapsed');
-
-function loadTestData() {
-  const testLive = 'A máj parenchíma homogén echó szerkezetű a duktus koradók húz nem tágult az epe hólyag fala sima kő nem látható a has nyál mirigy echó szegény állo mánya homogén a lép nem nagyobb';
-  const testResponse = `--- corrected ---
-A máj parenchima homogén echoszerkezetű. A ductus choledochus nem tágult. Az epehólyag fala sima, kő nem látható. A hasnyálmirigy echószegény állománya homogén. A lép nem nagyobb.
---- mappolás ---
-"parenchíma" -> "parenchima" ? SURE
-"echó szerkezetű" -> "echoszerkezetű" ? SURE
-"duktus koradók húz" -> "ductus choledochus" ? SURE
-"epe hólyag" -> "epehólyag" ? SURE
-"has nyál mirigy" -> "hasnyálmirigy" ? SURE
-"echó szegény" -> "echószegény" ? SURE
-"állo mánya" -> "állománya" ? PROBABLE
-"nem nagyobb" -> "nem nagyobb." ? UNSURE`;
-
-  committedText = testLive;
-  $('live').textContent = testLive;
-
-  const parsed = parseResponse(testResponse);
-  const mappings = collectMappings(parsed);
-  segments = [{ text: parsed.corrected, mappings }];
-  renderCorrected();
-  setStatus('Test data loaded');
-}
 
 if (location.protocol === 'file:' && !desktop) {
   setStatus('Desktop bridge unavailable (check preload)');
