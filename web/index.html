@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RT-STT</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: system-ui, -apple-system, sans-serif; background: #0a0a0a; color: #e0e0e0; padding: 20px; }
+h1 { font-size: 1.2rem; margin-bottom: 16px; color: #888; }
+.controls { margin-bottom: 20px; display: flex; gap: 10px; align-items: center; }
+button { padding: 8px 20px; border: 1px solid #333; border-radius: 6px; background: #1a1a1a; color: #e0e0e0; cursor: pointer; font-size: 0.9rem; }
+button:hover { background: #252525; }
+button.recording { background: #3a1515; border-color: #c44; color: #f88; }
+
+#status {
+  font-size: 0.8rem; padding: 4px 12px; border-radius: 12px;
+  background: #1a1a1a; border: 1px solid #333; color: #888;
+  transition: all 0.3s;
+}
+#status.ok { background: #0a2a0a; border-color: #2a5a2a; color: #6c6; }
+#status.err { background: #2a0a0a; border-color: #5a2a2a; color: #c66; }
+#status.busy { background: #2a2a0a; border-color: #5a5a2a; color: #cc6; }
+#status.rec { background: #2a0a0a; border-color: #5a2a2a; color: #f88; }
+
+.panel { background: #111; border: 1px solid #222; border-radius: 8px; padding: 16px; min-height: 120px; margin-bottom: 16px; }
+.panel h2 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em; color: #555; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; }
+.panel-content { font-size: 0.95rem; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+
+.panel.live { border-color: #2a2a2a; }
+.panel.live .panel-content { color: #aaa; font-style: italic; border: 1px solid transparent; border-radius: 4px; padding: 4px; transition: border-color 0.2s; }
+.panel.live .panel-content:focus { border-color: #444; font-style: normal; color: #ccc; }
+.panel.corrected { border-color: #1a3a1a; }
+
+.header-btn {
+  width: 20px; height: 20px; border: none; background: none; cursor: pointer;
+  color: #4a4; font-size: 14px; padding: 0; line-height: 1; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: color 0.2s;
+}
+.header-btn:hover { color: #6c6; background: #1a2a1a; }
+.header-btn.spinning { animation: spin 0.8s linear infinite; pointer-events: none; color: #6c6; }
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+.correction { border-bottom: 2px dotted; cursor: help; position: relative; }
+.correction.sure { color: #6c6; border-color: #6c6; }
+.correction.probable { color: #cc6; border-color: #cc6; }
+.correction.unsure { color: #c66; border-color: #c66; }
+
+.correction::after {
+  content: attr(data-tooltip);
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: #1a1a1a;
+  border: 1px solid #333;
+  padding: 4px 10px;
+  border-radius: 4px;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  font-style: normal;
+  font-weight: normal;
+  color: #ccc;
+  z-index: 10;
+  pointer-events: none;
+}
+.correction:hover::after { display: block; }
+
+#toasts {
+  position: fixed; top: 16px; right: 16px; z-index: 100;
+  display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+}
+.toast {
+  padding: 8px 16px; border-radius: 8px; font-size: 0.85rem;
+  background: #1a1a1a; border: 1px solid #333; color: #ccc;
+  pointer-events: auto; animation: toastIn 0.25s ease-out;
+  max-width: 360px; word-break: break-word;
+}
+.toast.out { animation: toastOut 0.3s ease-in forwards; }
+.toast.ok { background: #0a2a0a; border-color: #2a5a2a; color: #6c6; }
+.toast.err { background: #2a0a0a; border-color: #5a2a2a; color: #c66; }
+.toast.warn { background: #2a2a0a; border-color: #5a5a2a; color: #cc6; }
+@keyframes toastIn { from { opacity: 0; transform: translateX(40px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes toastOut { from { opacity: 1; transform: translateX(0); } to { opacity: 0; transform: translateX(40px); } }
+</style>
+</head>
+<body>
+
+<div id="toasts"></div>
+<h1>RT-STT + AI Correction</h1>
+
+<div class="controls">
+  <button id="btn" onclick="toggle()">Start</button>
+  <button id="correctBtnMain" onclick="manualCorrect()" style="background: #0a2a0a; border-color: #2a5a2a; color: #6c6;">Correct</button>
+  <button onclick="clearAll()">Clear</button>
+  <button id="hidBtn" onclick="connectSpeechMike()">Connect SpeechMike</button>
+  <span id="status">Ready</span>
+</div>
+
+<div class="panel live">
+  <h2>Live Transcript</h2>
+  <div class="panel-content" id="live" contenteditable="true" spellcheck="false" style="outline: none; min-height: 2em; cursor: text;"></div>
+</div>
+
+<div class="panel" style="border-color: #2a2a3a;">
+  <h2 style="cursor: pointer; user-select: none;" onclick="this.parentElement.classList.toggle('collapsed'); localStorage.setItem('instrCollapsed', this.parentElement.classList.contains('collapsed'))">
+    Instructions <span style="font-size: 0.7rem; color: #666;">▼</span>
+    <button class="header-btn" onclick="event.stopPropagation(); togglePromptPreview()" title="Show full prompt" style="margin-left: auto; font-size: 0.7rem; width: auto; padding: 0 6px; color: #666;">prompt</button>
+  </h2>
+  <textarea id="instructions" rows="3" placeholder="Extra instructions for correction (e.g. 'hasi ultrahang lelet' or 'use formal medical style')..."
+    style="display: block; width: 100%; background: #0a0a0a; color: #ccc; border: 1px solid #333; border-radius: 4px; padding: 8px; font-size: 0.85rem; resize: vertical; font-family: inherit;"
+    oninput="localStorage.setItem('stt-instructions', this.value)"></textarea>
+  <pre id="promptPreview" style="display: none; margin-top: 8px; padding: 8px; background: #0a0a0a; border: 1px solid #333; border-radius: 4px; font-size: 0.75rem; color: #888; white-space: pre-wrap; max-height: 400px; overflow-y: auto;"></pre>
+</div>
+<style>.collapsed textarea, .collapsed pre, .collapsed .header-btn { display: none !important; } .collapsed h2 span { transform: rotate(-90deg); display: inline-block; }</style>
+
+<div class="panel corrected">
+  <h2>
+    Corrected
+    <button id="correctBtn" class="header-btn" onclick="manualCorrect()" title="Re-correct full text">&#x21bb;</button>
+    <button class="header-btn" onclick="copyCorrection()" title="Copy to clipboard"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M3 11V2.5A1.5 1.5 0 014.5 1H11"/></svg></button>
+  </h2>
+  <div class="panel-content" id="corrected"></div>
+</div>
+
+<div style="text-align: center; margin-top: 8px;">
+  <a href="#" onclick="loadTestData(); return false" style="color: #444; font-size: 0.75rem; text-decoration: none;">load test data</a>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+function toast(msg, type = '', duration = 3000) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (type ? ' ' + type : '');
+  el.textContent = msg;
+  $('toasts').appendChild(el);
+  setTimeout(() => {
+    el.classList.add('out');
+    el.addEventListener('animationend', () => el.remove());
+  }, duration);
+}
+
+function setStatus(msg) {
+  const el = $('status');
+  el.textContent = msg;
+  el.className = '';
+  const m = msg.toLowerCase();
+  if (/error|fail|unavail/.test(m)) { el.className = 'err'; toast(msg, 'err', 5000); }
+  else if (/connect|fetch|correcting/.test(m)) el.className = 'busy';
+  else if (/copied/.test(m)) { el.className = 'ok'; toast(msg, 'ok', 2000); }
+  else if (/loaded|ready|speechmike/.test(m)) el.className = 'ok';
+  else if (/speak now/.test(m)) el.className = 'rec';
+  else if (/stopped|disconnected/.test(m)) toast(msg, '', 2000);
+}
+
+const desktop = window.rtDesktop || null;
+console.log('[renderer] rtDesktop bridge:', Boolean(desktop));
+let ws = null;
+let audioCtx = null;
+let sourceNode = null;
+let processorNode = null;
+let running = false;
+let hidDevice = null;
+let hidPressed = false;
+
+async function toggle() {
+  if (running) { stop(); return; }
+  start();
+}
+
+async function start() {
+  setStatus('Fetching token...');
+
+  let tokenData;
+  try {
+    tokenData = await getToken();
+  } catch (e) {
+    console.error('token fetch failed', e);
+    setStatus(`Token error: ${e?.message || e}`);
+    return;
+  }
+  const { token } = tokenData || {};
+  if (!token) { setStatus('Failed to get token'); return; }
+
+  setStatus('Connecting...');
+
+  const params = new URLSearchParams({
+    model_id: 'scribe_v2_realtime',
+    commit_strategy: 'vad',
+    vad_silence_threshold_secs: '1.5',
+    audio_format: 'pcm_16000',
+    language_code: 'hu',
+    token: token,
+  });
+
+  ws = new WebSocket(`wss://api.elevenlabs.io/v1/speech-to-text/realtime?${params}`);
+
+  ws.onopen = async () => {
+    setStatus('Connected — speak now');
+    $('btn').textContent = 'Stop';
+    $('btn').classList.add('recording');
+    running = true;
+    try {
+      await startAudio();
+    } catch (e) {
+      console.error('audio start failed', e);
+      setStatus(`Mic error: ${e?.message || e}`);
+      stop();
+    }
+  };
+
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    handleMessage(msg);
+  };
+
+  ws.onerror = () => { setStatus('WebSocket error'); };
+  ws.onclose = () => {
+    if (running) stop();
+    setStatus('Disconnected');
+  };
+}
+
+function stop() {
+  running = false;
+  $('btn').textContent = 'Start';
+  $('btn').classList.remove('recording');
+  setStatus('Stopped');
+  if (processorNode) { processorNode.disconnect(); processorNode = null; }
+  if (sourceNode) { sourceNode.disconnect(); sourceNode = null; }
+  if (audioCtx) { audioCtx.close(); audioCtx = null; }
+  if (ws && ws.readyState <= 1) ws.close();
+  ws = null;
+}
+
+async function startAudio() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { sampleRate: 16000, channelCount: 1, echoCancellation: false, noiseSuppression: false } });
+  audioCtx = new AudioContext({ sampleRate: 16000 });
+  sourceNode = audioCtx.createMediaStreamSource(stream);
+
+  processorNode = audioCtx.createScriptProcessor(4096, 1, 1);
+  processorNode.onaudioprocess = (e) => {
+    if (!ws || ws.readyState !== 1) return;
+    const float32 = e.inputBuffer.getChannelData(0);
+    const int16 = new Int16Array(float32.length);
+    for (let i = 0; i < float32.length; i++) {
+      const s = Math.max(-1, Math.min(1, float32[i]));
+      int16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+    }
+    const b64 = btoa(String.fromCharCode(...new Uint8Array(int16.buffer)));
+    ws.send(JSON.stringify({
+      message_type: 'input_audio_chunk',
+      audio_base_64: b64,
+      commit: false,
+      sample_rate: 16000,
+    }));
+  };
+  sourceNode.connect(processorNode);
+  processorNode.connect(audioCtx.destination);
+}
+
+let committedText = '';
+let liveEditing = false;
+
+// Track when user is actively editing the live transcript
+$('live').addEventListener('focus', () => { liveEditing = true; });
+$('live').addEventListener('blur', () => { liveEditing = false; });
+
+function updateLiveText(text) {
+  // Don't overwrite if user is actively editing
+  if (liveEditing) return;
+  $('live').textContent = text;
+}
+
+function handleMessage(msg) {
+  const type = msg.message_type;
+
+  if (type === 'partial_transcript') {
+    updateLiveText(committedText + (committedText ? ' ' : '') + (msg.text || ''));
+  }
+
+  if (type === 'committed_transcript' || type === 'committed_transcript_with_timestamps') {
+    const text = msg.text || '';
+    if (!text.trim()) return;
+    committedText += (committedText ? ' ' : '') + text;
+    updateLiveText(committedText);
+  }
+
+  if (type === 'session_started') {
+    setStatus(`Connected (${msg.session_id?.slice(0, 8)}...)`);
+  }
+
+  if (type.endsWith('error') || type === 'quota_exceeded' || type === 'rate_limited') {
+    setStatus(`Error: ${msg.error || type}`);
+  }
+}
+
+let segments = [];
+let correctingCount = 0;
+
+function setCorrectionBusy(busy) {
+  correctingCount += busy ? 1 : -1;
+  if (correctingCount < 0) correctingCount = 0;
+  $('correctBtn').classList.toggle('spinning', correctingCount > 0);
+}
+
+function collectMappings(parsed) {
+  return [
+    ...parsed.sure.map(m => ({ ...m, confidence: 'sure' })),
+    ...parsed.probable.map(m => ({ ...m, confidence: 'probable' })),
+    ...parsed.unsure.map(m => ({ ...m, confidence: 'unsure' })),
+  ];
+}
+
+function renderCorrected() {
+  let html = '';
+  for (const seg of segments) {
+    if (html) html += ' ';
+    html += renderSegment(seg.text, seg.mappings);
+  }
+  $('corrected').innerHTML = html;
+}
+
+function renderSegment(text, mappings) {
+  if (!mappings.length) return esc(text);
+
+  let replacements = [];
+  let usedRanges = [];
+  for (const m of mappings) {
+    const idx = text.indexOf(m.fixed);
+    if (idx === -1) continue;
+    const end = idx + m.fixed.length;
+    if (usedRanges.some(r => idx < r.end && end > r.start)) continue;
+    replacements.push({ start: idx, end, mapping: m });
+    usedRanges.push({ start: idx, end });
+  }
+
+  replacements.sort((a, b) => a.start - b.start);
+
+  let html = '';
+  let pos = 0;
+  for (const r of replacements) {
+    if (r.start > pos) html += esc(text.slice(pos, r.start));
+    const m = r.mapping;
+    const tooltip = `${m.orig} \u2192 ${m.fixed}`;
+    html += `<span class="correction ${m.confidence}" data-tooltip="${esc(tooltip)}">${esc(m.fixed)}</span>`;
+    pos = r.end;
+  }
+  if (pos < text.length) html += esc(text.slice(pos));
+
+  return html;
+}
+
+async function correctText(raw, mode = 'append') {
+  if (!raw || !raw.trim()) return;
+  setCorrectionBusy(true);
+
+  try {
+    const body = await getCorrection(raw);
+    const parsed = parseResponse(body);
+    const mappings = collectMappings(parsed);
+    const text = parsed.corrected || raw;
+
+    if (mode === 'replace') {
+      segments = [{ text, mappings }];
+    } else {
+      segments.push({ text, mappings });
+    }
+    renderCorrected();
+  } catch (e) {
+    console.error('correct error', e);
+    setStatus(`Correction error: ${e?.message || e}`);
+    toast(`Correction error: ${e?.message || e}`, 'error');
+    if (mode === 'replace') {
+      segments = [{ text: raw, mappings: [] }];
+    } else {
+      segments.push({ text: raw, mappings: [] });
+    }
+    renderCorrected();
+  } finally {
+    setCorrectionBusy(false);
+  }
+}
+
+async function getToken() {
+  if (desktop?.getToken) return desktop.getToken();
+  if (location.protocol === 'file:') {
+    throw new Error('Desktop bridge unavailable (preload failed)');
+  }
+  const tokenRes = await fetch('/token');
+  return tokenRes.json();
+}
+
+async function getCorrection(text) {
+  const instructions = $('instructions')?.value?.trim() || '';
+  if (desktop?.correct) return desktop.correct(text, instructions);
+  if (location.protocol === 'file:') {
+    throw new Error('Desktop bridge unavailable (preload failed)');
+  }
+  const res = await fetch('/correct', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, instructions }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || `Correction failed (${res.status})`);
+  }
+  return res.text();
+}
+
+function parseResponse(text) {
+  const result = { corrected: '', sure: [], probable: [], unsure: [] };
+
+  const correctedMatch = text.match(/---\s*corrected\s*---\s*\n([\s\S]*?)(?=---\s*mappolás|$)/i);
+  if (correctedMatch) result.corrected = correctedMatch[1].trim();
+
+  const mapMatch = text.match(/---\s*mappolás\s*---\s*\n([\s\S]*?)$/i);
+  if (mapMatch) {
+    const lines = mapMatch[1].trim().split('\n');
+    for (const line of lines) {
+      const m = line.match(/"([^"]*?)"\s*->\s*"([^"]*?)"\s*\?\s*(SURE|PROBABLE|UNSURE)/i);
+      if (m) {
+        const entry = { orig: m[1], fixed: m[2] };
+        const conf = m[3].toUpperCase();
+        if (conf === 'SURE') result.sure.push(entry);
+        else if (conf === 'PROBABLE') result.probable.push(entry);
+        else result.unsure.push(entry);
+      }
+    }
+  }
+
+  return result;
+}
+
+function manualCorrect() {
+  const text = $('live').textContent.trim();
+  if (!text) return;
+  correctText(text, 'replace');
+}
+
+function clearAll() {
+  committedText = '';
+  segments = [];
+  $('live').textContent = '';
+  $('corrected').innerHTML = '';
+  setStatus('Ready');
+}
+
+function copyCorrection() {
+  const text = $('corrected').textContent.trim();
+  if (!text) return;
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  const ok = document.execCommand('copy');
+  document.body.removeChild(ta);
+  setStatus(ok ? 'Copied!' : 'Copy failed');
+  if (ok) setTimeout(() => setStatus('Ready'), 1500);
+}
+
+function esc(s) {
+  const d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+if (desktop?.onRecordCommand) {
+  desktop.onRecordCommand((payload) => {
+    const command = payload?.command;
+    if (command === 'toggle') toggle();
+    if (command === 'start' && !running) start();
+    if (command === 'stop' && running) stop();
+  });
+}
+
+function reportPressed(data) {
+  for (let i = 0; i < data.length; i++) if (data[i] !== 0) return true;
+  return false;
+}
+
+function onHidInput(event) {
+  const pressedNow = reportPressed(event.data);
+  if (!hidPressed && pressedNow && !running) start();
+  if (hidPressed && !pressedNow && running) stop();
+  hidPressed = pressedNow;
+}
+
+async function connectSpeechMike() {
+  if (!('hid' in navigator)) {
+    setStatus('WebHID unavailable');
+    return;
+  }
+  try {
+    const devices = await navigator.hid.requestDevice({ filters: [{ vendorId: 0x0911 }] });
+    if (!devices.length) return;
+    if (hidDevice && hidDevice.opened) await hidDevice.close();
+    hidDevice = devices[0];
+    await hidDevice.open();
+    hidDevice.addEventListener('inputreport', onHidInput);
+    setStatus(`SpeechMike: ${hidDevice.productName || 'connected'}`);
+  } catch {
+    setStatus('SpeechMike connect failed');
+  }
+}
+
+async function reconnectHid() {
+  if (!('hid' in navigator)) return;
+  const devices = await navigator.hid.getDevices();
+  const dev = devices.find(d => d.vendorId === 0x0911 || (d.productName || '').toLowerCase().includes('speechmike'));
+  if (!dev) return;
+  hidDevice = dev;
+  if (!hidDevice.opened) await hidDevice.open();
+  hidDevice.addEventListener('inputreport', onHidInput);
+  setStatus(`SpeechMike: ${hidDevice.productName || 'ready'}`);
+}
+
+reconnectHid().catch(() => {});
+
+const BASE_PROMPT = `Te egy radiológiai leletíró asszisztens vagy. A felhasználó diktál, és egy STT rendszer nyers szöveget ad. A te feladatod a szöveg javítása és a változtatások jelzése.
+
+Szabályok:
+- Javítsd az orvosi szakkifejezéseket (pl. "duktus koradók húz" → "ductus choledochus")
+- Javítsd a helyesírást és nyelvtant
+- Tartsd meg az eredeti struktúrát és jelentést
+- NE adj hozzá semmit, NE hagyj ki semmit
+- Formázási utasításokat hajtsd végre (pl. "új sor" → sortörés, "pont" → .)
+- "vessző" → ,
+
+Gyakori radiológiai kifejezések:
+ductus choledochus, parenchima, processus vermiformis, diverticulosis, atherosclerosis, ...
+
+Válaszolj PONTOSAN ebben a formátumban:
+--- corrected ---
+[A teljes javított szöveg]
+--- mappolás ---
+"eredeti kifejezés" -> "javított kifejezés" ? SURE/PROBABLE/UNSURE
+
+Ha nincs javítás, a mappolás szekció legyen üres.`;
+
+function togglePromptPreview() {
+  const el = $('promptPreview');
+  const visible = el.style.display !== 'none';
+  if (visible) { el.style.display = 'none'; return; }
+  const instr = $('instructions').value.trim();
+  el.textContent = instr
+    ? BASE_PROMPT + '\n\n--- További instrukciók ---\n' + instr
+    : BASE_PROMPT;
+  el.style.display = 'block';
+}
+
+// Update preview on instructions change
+$('instructions')?.addEventListener('input', () => {
+  if ($('promptPreview').style.display !== 'none') togglePromptPreview();
+});
+
+// Restore instructions from cache
+$('instructions').value = localStorage.getItem('stt-instructions') || '';
+if (localStorage.getItem('instrCollapsed') === 'true') $('instructions').closest('.panel').classList.add('collapsed');
+
+function loadTestData() {
+  const testLive = 'A máj parenchíma homogén echó szerkezetű a duktus koradók húz nem tágult az epe hólyag fala sima kő nem látható a has nyál mirigy echó szegény állo mánya homogén a lép nem nagyobb';
+  const testResponse = `--- corrected ---
+A máj parenchima homogén echoszerkezetű. A ductus choledochus nem tágult. Az epehólyag fala sima, kő nem látható. A hasnyálmirigy echószegény állománya homogén. A lép nem nagyobb.
+--- mappolás ---
+"parenchíma" -> "parenchima" ? SURE
+"echó szerkezetű" -> "echoszerkezetű" ? SURE
+"duktus koradók húz" -> "ductus choledochus" ? SURE
+"epe hólyag" -> "epehólyag" ? SURE
+"has nyál mirigy" -> "hasnyálmirigy" ? SURE
+"echó szegény" -> "echószegény" ? SURE
+"állo mánya" -> "állománya" ? PROBABLE
+"nem nagyobb" -> "nem nagyobb." ? UNSURE`;
+
+  committedText = testLive;
+  $('live').textContent = testLive;
+
+  const parsed = parseResponse(testResponse);
+  const mappings = collectMappings(parsed);
+  segments = [{ text: parsed.corrected, mappings }];
+  renderCorrected();
+  setStatus('Test data loaded');
+}
+
+if (location.protocol === 'file:' && !desktop) {
+  setStatus('Desktop bridge unavailable (check preload)');
+}
+</script>
+</body>
+</html>

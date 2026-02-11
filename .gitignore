@@ -1,0 +1,7 @@
+node_modules/
+dist/
+out/
+squashfs-root/
+.env
+.DS_Store
+bun.lock

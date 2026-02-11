@@ -1,0 +1,40 @@
+{
+  "name": "rt-stt-desktop",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "electron/main.mjs",
+  "scripts": {
+    "dev": "bun run server.ts",
+    "desktop": "electron . --no-sandbox",
+    "dist": "electron-builder",
+    "dist:win": "electron-builder --win",
+    "dist:linux": "electron-builder --linux"
+  },
+  "dependencies": {
+    "@ai-sdk/openai": "^3.0.26",
+    "ai": "^4"
+  },
+  "devDependencies": {
+    "electron": "^40.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.rtstt.desktop",
+    "productName": "RT-STT",
+    "files": [
+      "electron/**/*",
+      "web/**/*",
+      "package.json"
+    ],
+    "afterPack": "./scripts/afterPack.cjs",
+    "linux": {
+      "target": "AppImage"
+    },
+    "mac": {
+      "target": "dmg"
+    },
+    "win": {
+      "target": "nsis"
+    }
+  }
+}
